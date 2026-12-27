@@ -122,6 +122,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         schema=None,
         func="async_force_frame",
     )
+    service.async_register_platform_entity_service(
+        hass,
+        DOMAIN,
+        "refresh_frame",
+        entity_domain=Platform.CAMERA,
+        schema=None,
+        func="async_refresh_frame",
+    )
 
     async def _discover(*_: object) -> None:
         for camera in await async_discover():

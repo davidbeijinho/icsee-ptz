@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
 
@@ -66,6 +67,7 @@ GO2RTC_RTSP_PORT = 8554  # go2rtc's default RTSP server port
 BUILT_IN_GO2RTC_URL = "http://localhost:11984"
 
 STREAMS = (("main", 0), ("sub", 1))  # (translation/unique key, stream number)
+FRAME_CACHE_INTERVAL = 5  # seconds between cached stills while a stream is active
 
 
 def _rtsp(coordinator: ICSeeCoordinator) -> dict[str, Any] | None:
@@ -224,6 +226,7 @@ class ICSeeCamera(ICSeeEntity, Camera):
         self._attr_translation_key = f"{stream}_stream"
         self._subtype = subtype
         self._source_kind: tuple[bool, bool] | None = None
+        self._cache_task: asyncio.Task[None] | None = None
 
     def _kind(self) -> tuple[bool, bool]:
         """What the stream source depends on: (DVRIP, RTSP server on)."""
@@ -233,6 +236,12 @@ class ICSeeCamera(ICSeeEntity, Camera):
     async def async_added_to_hass(self) -> None:
         self._source_kind = self._kind()
         await super().async_added_to_hass()
+        self.async_on_remove(self._stop_cache_task)
+
+    def _stop_cache_task(self) -> None:
+        if self._cache_task:
+            self._cache_task.cancel()
+            self._cache_task = None
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -255,8 +264,27 @@ class ICSeeCamera(ICSeeEntity, Camera):
 
     @property
     def use_stream_for_stills(self) -> bool:
-        # Snapshots come from the stream (via go2rtc); OPSNAP is not supported by many cameras
-        return True
+        # Snapshots come from the stream (via go2rtc); OPSNAP is not supported by
+        # many cameras. Sleeping cameras use the cached last frame instead.
+        return self.device.idle_timeout <= 0 or self.device.should_be_awake
+
+    def _cached_frame_path(self) -> Path:
+        return (
+            Path(self.hass.config.config_dir)
+            / "www"
+            / "icsee"
+            / f"{self.device.host}.jpg"
+        )
+
+    async def _write_cached_frame(self, image: bytes) -> None:
+        def _write() -> None:
+            path = self._cached_frame_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".jpg.tmp")
+            tmp.write_bytes(image)
+            tmp.replace(path)
+
+        await self.hass.async_add_executor_job(_write)
 
     @property
     def _stream(self) -> int:
@@ -321,7 +349,10 @@ class ICSeeCamera(ICSeeEntity, Camera):
     async def async_create_stream(self) -> Stream | None:
         await self.device.async_wake()
         if not _go2rtc_server(self.hass):
-            return await super().async_create_stream()
+            stream = await super().async_create_stream()
+            if stream and self.device.idle_timeout > 0:
+                self._start_cache_task()
+            return stream
         if not self._create_stream_lock:
             self._create_stream_lock = asyncio.Lock()
         async with self._create_stream_lock:
@@ -341,7 +372,31 @@ class ICSeeCamera(ICSeeEntity, Camera):
                     stream_label=self.entity_id,
                 )
                 self.stream.set_update_callback(self.async_write_ha_state)
+            if self.device.idle_timeout > 0:
+                self._start_cache_task()
             return self.stream
+
+    def _start_cache_task(self) -> None:
+        if self._cache_task and not self._cache_task.done():
+            return
+        self._cache_task = self.hass.async_create_background_task(
+            self._cache_frames(), f"{DOMAIN} {self.entity_id} frame cache"
+        )
+
+    async def _cache_frames(self) -> None:
+        while self.device.idle_timeout > 0 and self.device.should_be_awake:
+            await asyncio.sleep(FRAME_CACHE_INTERVAL)
+            if not self.device.should_be_awake or not self.stream:
+                break
+            try:
+                image = await self.stream.async_get_image()
+            except Exception:  # noqa: BLE001 - keep trying while the camera is awake
+                _LOGGER.debug(
+                    "%s: could not cache a frame", self.entity_id, exc_info=True
+                )
+                continue
+            if image:
+                await self._write_cached_frame(image)
 
     async def _go2rtc_recording_source(self) -> str | None:
         """This stream as MPEG-TS from go2rtc, with the sound turned into AAC."""
@@ -389,7 +444,71 @@ class ICSeeCamera(ICSeeEntity, Camera):
             return None
         return f"rtsp://{urlparse(url).hostname}:{GO2RTC_RTSP_PORT}/{name}"
 
+    async def async_refresh_frame(self) -> None:
+        """Wake the camera and save a fresh cached still frame."""
+        await self.device.async_wake()
+        image: bytes | None = None
+        if server := _go2rtc_server(self.hass):
+            url, session = server
+            name = f"{DOMAIN}_{self.unique_id}_refresh"
+            source = self._camera_source()
+            if source and await self._go2rtc_rtsp(name, [source]):
+                try:
+                    for _ in range(15):
+                        try:
+                            async with session.get(
+                                f"{url.rstrip('/')}/api/frame.jpeg",
+                                params={"src": name},
+                                timeout=aiohttp.ClientTimeout(total=10),
+                            ) as resp:
+                                if resp.status == 200:
+                                    data = await resp.read()
+                                    if data:
+                                        image = data
+                                        break
+                        except (aiohttp.ClientError, TimeoutError):
+                            pass
+                        await asyncio.sleep(2)
+                finally:
+                    streams = _go2rtc_streams(self.hass)
+                    api = f"{url.rstrip('/')}/api/streams"
+                    async with streams.lock:
+                        try:
+                            async with session.delete(
+                                api,
+                                params={"src": name},
+                                timeout=aiohttp.ClientTimeout(total=10),
+                            ):
+                                pass
+                        except (aiohttp.ClientError, TimeoutError):
+                            pass
+                        streams.added.pop((url, name), None)
+        else:
+            from homeassistant.components.camera.helper import async_get_stream_image
+
+            had_stream = self.stream is not None
+            try:
+                image = await async_get_stream_image(self, wait_for_next_keyframe=True)
+            except Exception:  # noqa: BLE001 - leave the previous cached frame
+                _LOGGER.debug(
+                    "%s: could not refresh the cached frame",
+                    self.entity_id,
+                    exc_info=True,
+                )
+            if image and not had_stream and self.stream:
+                await self.stream.stop()
+                self.stream = None
+                self._stop_cache_task()
+        if image:
+            await self._write_cached_frame(image)
+
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
-        return None
+        def _read() -> bytes | None:
+            try:
+                return self._cached_frame_path().read_bytes()
+            except OSError:
+                return None
+
+        return await self.hass.async_add_executor_job(_read)

@@ -21,6 +21,7 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed_exact,
 )
 
+from custom_components.icsee_ptz.const import DOMAIN
 from custom_components.icsee_ptz.switch import dst_period
 from custom_components.icsee_ptz.addon import (
     format_conf,
@@ -834,8 +835,9 @@ class FakeGo2rtc:
         self.session = self
 
     class _Response:
-        def __init__(self, body=None) -> None:
+        def __init__(self, body=None, status: int = 200) -> None:
             self.body = body
+            self.status = status
 
         async def __aenter__(self):
             return self
@@ -849,22 +851,29 @@ class FakeGo2rtc:
         async def json(self):
             return self.body
 
-    def get(self, url, timeout):
-        assert url == f"{self.url}api/streams"
+        async def read(self):
+            return self.body if isinstance(self.body, bytes) else b""
 
-        # Like go2rtc: the login is hidden, a running ffmpeg: source shows its
-        # RTSP address
-        def listed(src: str) -> str:
-            if src.startswith("ffmpeg:"):
-                return f"rtsp://127.0.0.1:8554/?source={src}"
-            return re.sub(r"//[^@/]*@", "//***@", src)
+    def get(self, url, timeout, params=None):
+        if url == f"{self.url}api/streams":
+            assert params is None
 
-        return self._Response(
-            {
-                name: {"producers": [{"url": listed(src)} for src in sources]}
-                for name, sources in self.streams.items()
-            }
-        )
+            # Like go2rtc: the login is hidden, a running ffmpeg: source shows its
+            # RTSP address
+            def listed(src: str) -> str:
+                if src.startswith("ffmpeg:"):
+                    return f"rtsp://127.0.0.1:8554/?source={src}"
+                return re.sub(r"//[^@/]*@", "//***@", src)
+
+            return self._Response(
+                {
+                    name: {"producers": [{"url": listed(src)} for src in sources]}
+                    for name, sources in self.streams.items()
+                }
+            )
+        assert url == f"{self.url}api/frame.jpeg"
+        assert params and params["src"] in self.streams
+        return self._Response(b"jpeg")
 
     def put(self, url, params, timeout):
         assert url == f"{self.url}api/streams"
@@ -1069,19 +1078,28 @@ async def test_create_stream_wakes_camera(
     assert mock_device.wake_calls == 1
 
 
-async def test_sleeping_camera_stays_available(
+async def test_sleeping_camera_uses_cached_frame(
     hass: HomeAssistant, setup_integration, mock_device
 ) -> None:
+    from pathlib import Path
+
     await hass.services.async_call(
         "switch", "turn_on", {"entity_id": "switch.garten_rtsp_server"}, blocking=True
     )
     camera = _camera(hass, "camera.garten_main_stream")
-    assert camera.available
     mock_device.idle_timeout = 5 * 60
+    mock_device.should_be_awake = False
     mock_device.is_connected = False
 
     assert camera.available
-    assert camera.use_stream_for_stills
+    assert not camera.use_stream_for_stills
+    path = Path(hass.config.config_dir) / "www" / "icsee" / "192.0.2.10.jpg"
+    path.unlink(missing_ok=True)
+    assert await camera.async_camera_image() is None
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"jpeg")
+    assert await camera.async_camera_image() == b"jpeg"
 
 
 async def test_idle_clears_go2rtc_streams(
@@ -1105,6 +1123,30 @@ async def test_idle_clears_go2rtc_streams(
     await async_clear_go2rtc_streams(hass, SERIAL)
     assert feed in go2rtc.deletes
     assert feed not in go2rtc.streams
+
+
+async def test_refresh_frame_updates_cache_and_cleans_stream(
+    hass: HomeAssistant, setup_integration, mock_device
+) -> None:
+    from pathlib import Path
+
+    from homeassistant.components.camera.webrtc import DATA_WEBRTC_PROVIDERS
+
+    class FullGo2rtc:
+        def async_is_supported(self, stream_source: str) -> bool:
+            return True
+
+    hass.data.setdefault(DATA_WEBRTC_PROVIDERS, set()).add(FullGo2rtc())
+    hass.data["go2rtc"] = go2rtc = FakeGo2rtc()
+    camera = _camera(hass, "camera.garten_main_stream")
+    await camera.async_refresh_frame()
+
+    assert mock_device.wake_calls == 1
+    path = Path(hass.config.config_dir) / "www" / "icsee" / "192.0.2.10.jpg"
+    assert path.read_bytes() == b"jpeg"
+    refresh = f"{DOMAIN}_{SERIAL}_camera_main_0_refresh"
+    assert refresh not in go2rtc.streams
+    assert refresh in go2rtc.deletes
 
 
 def test_wifi_repeater_conf() -> None:

@@ -74,20 +74,25 @@ solar cameras (see [Battery cameras](#battery-cameras)).
 
 ## Usage
 
-This integration creates a device per camera with a motion alarm, camera entities, PTZ buttons, settings, and three
-actions: `icsee_ptz.move`, `icsee_ptz.synchronize_clock` and `icsee_ptz.force_frame`. The actions target the
-camera's motion alarm entity.
+This integration creates a device per camera with a motion alarm, camera entities, PTZ buttons, settings, and four
+actions: `icsee_ptz.move`, `icsee_ptz.synchronize_clock`, `icsee_ptz.force_frame` and `icsee_ptz.refresh_frame`.
+The first three actions target the camera's motion alarm entity; `refresh_frame` targets a camera entity.
 
 ### Battery cameras
 
 For cameras that sleep to save battery, set **Wake URL** and **Let the camera sleep after** in the integration
-options. The wake URL is called with a `POST` request when a stream or PTZ action needs the camera; the wake service
-should wake it and keep the camera reachable while it is awake. `idle_timeout` is in minutes, and `0` keeps the
-normal always-connected behaviour.
+options. The wake URL is called with a `POST` request when a stream, PTZ action or frame refresh needs the camera;
+the wake service should wake it and keep the camera reachable while it is awake. `idle_timeout` is in minutes, and
+`0` keeps the normal always-connected behaviour.
 
-After the idle timeout the integration releases the DVRIP sessions and removes the streams it added to a full
-go2rtc, so the camera can sleep again. Camera entities stay available while asleep so they can trigger the wake
-again.
+While awake the integration captures the latest still frame into
+`/config/www/icsee/<camera IP>.jpg`, which is available at `/local/icsee/<camera IP>.jpg`. After the idle timeout it
+releases the DVRIP sessions and removes the streams it added to a full go2rtc, so the camera can sleep again. Camera
+entities stay available while asleep and use the cached frame for snapshots and still images.
+
+`icsee_ptz.refresh_frame` wakes the camera and updates the cached frame without opening a live view, for example
+with a daytime automation every couple of hours. Use `camera_view: auto` (not `live`) on dashboards while idle so
+they show the cached frame without requesting a stream.
 
 ### Motion alarm
 
@@ -200,7 +205,7 @@ Entities only appear if the camera supports them.
 | --- | --- | --- |
 | **Alarm and video** | | |
 | Motion alarm | binary_sensor | On while the camera reports an alarm. Motion or human detection must be enabled on the camera, e.g. with the detection switches below. Also the target of the actions. Alarms shorter than the *minimum motion time* option (default 150 ms) are ignored, and the *motion stick time* option (default 0) keeps it on after the alarm stops. |
-| Main stream / Sub stream | camera | Live video in high / low quality; snapshots come from the stream. Needs the RTSP server switch on, or a full go2rtc ([Video](#video)). |
+| Main stream / Sub stream | camera | Live video in high / low quality; snapshots come from the stream, or from the cached last frame when wake-on-demand is configured. Needs the RTSP server switch on, or a full go2rtc ([Video](#video)). |
 | **PTZ** | | |
 | PTZ up / down / left / right / stop | button | Move the camera. Speed = the Step option. |
 | PTZ left up / left down / right up / right down | button | Move diagonally. |

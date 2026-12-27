@@ -63,3 +63,8 @@ force_frame:
       integration: icsee_ptz
       domain: binary_sensor
       device_class: motion
+refresh_frame:
+  target:
+    entity:
+      integration: icsee_ptz
+      domain: camera
