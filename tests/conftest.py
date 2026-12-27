@@ -55,6 +55,10 @@ class FakeDevice:
         self.device_type: str | None = None
         self.connected = True
         self.auth_failed = False
+        self.wake_url = ""
+        self.idle_timeout = 0
+        self.should_be_awake = True
+        self.wake_calls = 0
         self.ignore_writes = False  # simulate firmware that says OK but ignores
         self.set_ret = 100
         self.connect_error: Exception | None = None
@@ -84,6 +88,9 @@ class FakeDevice:
         if self.connect_error:
             raise self.connect_error
         return self.system_info
+
+    async def async_wake(self) -> None:
+        self.wake_calls += 1
 
     async def async_run(self) -> None:
         return None

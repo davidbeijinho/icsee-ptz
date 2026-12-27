@@ -229,6 +229,25 @@ async def test_options(hass: HomeAssistant, setup_integration) -> None:
     assert setup_integration.options["step"] == 5
 
 
+async def test_options_wake_url_and_idle_timeout(
+    hass: HomeAssistant, setup_integration
+) -> None:
+    result = await hass.config_entries.options.async_init(setup_integration.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            "channel": 0,
+            "step": 2,
+            "preset": 0,
+            "wake_url": "http://127.0.0.1:16613/wake?ip=192.0.2.10",
+            "idle_timeout": 5,
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert setup_integration.options["wake_url"].startswith("http://127.0.0.1:16613")
+    assert setup_integration.options["idle_timeout"] == 5
+
+
 async def test_options_change_reloads_without_update_listener(
     hass: HomeAssistant, setup_integration
 ) -> None:

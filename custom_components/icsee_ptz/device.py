@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 import logging
+import time
+import urllib.request
 from typing import Any
 
 from .asyncio_dvrip import (
@@ -17,6 +19,8 @@ from .asyncio_dvrip import (
 _LOGGER = logging.getLogger(__name__)
 
 RECONNECT_INTERVAL = 20  # seconds between checks for closed sessions
+IDLE_CHECK_INTERVAL = 10  # seconds between idle checks
+WAKE_TIMEOUT = 120  # seconds a wake request may take (some cameras take ~1 min)
 # Login answers that really mean "wrong username or password". Cameras refuse a
 # login for other reasons too (e.g. Ret 105 when two logins arrive at once), and
 # those must not ask the user for the password again.
@@ -65,11 +69,30 @@ class AuthFailed(Exception):
 class ICSeeDevice:
     """Keeps a command connection and an alarm connection alive."""
 
-    def __init__(self, host: str, port: int, username: str, password: str) -> None:
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        username: str,
+        password: str,
+        wake_url: str = "",
+        idle_timeout: int = 0,
+        on_idle: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         self.host = host
         self.port = port
         self.username = username
         self.password = password
+        self.wake_url = wake_url
+        self.idle_timeout = idle_timeout  # seconds; 0 = never release
+        self._on_idle = on_idle
+        self._last_used = (
+            time.monotonic() - idle_timeout - 1
+            if idle_timeout > 0
+            else time.monotonic()
+        )
+        self._idle_cleaned = False
+        self._idle_task: asyncio.Task[None] | None = None
         self.dvrip: DVRIPCam | None = None
         self.dvrip_alarm: DVRIPCam | None = None
         self.dvrip_ptz: DVRIPCam | None = None  # PTZ on its own link, never waits
@@ -93,6 +116,35 @@ class ICSeeDevice:
     def auth_failed(self) -> bool:
         """The camera rejected the stored login too often: ask for it again."""
         return self._auth_failures >= AUTH_FAILED_LIMIT
+
+    @property
+    def should_be_awake(self) -> bool:
+        """Whether the camera may stay awake: no idle limit, or recent use."""
+        return (
+            self.idle_timeout <= 0
+            or (time.monotonic() - self._last_used) < self.idle_timeout
+        )
+
+    def _touch(self) -> None:
+        self._last_used = time.monotonic()
+        self._idle_cleaned = False
+
+    async def async_wake(self) -> None:
+        """Ask the configured wake service to wake the camera."""
+        self._touch()
+        if not self.wake_url:
+            return
+
+        def post() -> None:
+            request = urllib.request.Request(self.wake_url, method="POST")
+            with urllib.request.urlopen(request, timeout=WAKE_TIMEOUT):
+                pass
+
+        try:
+            await asyncio.to_thread(post)
+            _LOGGER.debug("%s: wake request done", self.host)
+        except Exception as err:  # noqa: BLE001 - the connect attempt reports it
+            _LOGGER.warning("%s: wake request failed: %s", self.host, err)
 
     async def _login(self, cam: DVRIPCam, *, keepalive: bool = True) -> None:
         async with self._login_lock:
@@ -199,6 +251,8 @@ class ICSeeDevice:
 
     async def async_connect(self) -> None:
         """Restore closed command and alarm sessions. PTZ connects on first use."""
+        if not self.should_be_awake:
+            return
         async with self._lock:
             self.dvrip = await self._ensure_session(self.dvrip)
             self.dvrip_alarm = await self._ensure_session(self.dvrip_alarm, alarm=True)
@@ -212,17 +266,44 @@ class ICSeeDevice:
 
         A late answer would otherwise be read as the answer to the next command.
         """
+        if not self.should_be_awake:
+            return
         async with self._lock:
             try:
                 self.dvrip = await self._ensure_session(self.dvrip)
             except AuthFailed as err:
                 raise CannotConnect(str(err)) from err
 
+    async def _idle_loop(self) -> None:
+        """Release the sessions after the idle timeout, so the camera sleeps."""
+        while True:
+            await asyncio.sleep(IDLE_CHECK_INTERVAL)
+            if self.idle_timeout <= 0 or self.should_be_awake:
+                continue
+            async with self._lock:
+                if self.dvrip or self.dvrip_alarm or self.dvrip_ptz:
+                    _LOGGER.debug(
+                        "%s: idle, releasing the camera so it can sleep", self.host
+                    )
+                    self._close_sessions()
+            self._set_connected(False)
+            if self._idle_cleaned:
+                continue
+            self._idle_cleaned = True
+            if self._on_idle:
+                try:
+                    await self._on_idle()
+                except Exception:  # noqa: BLE001 - cleanup must not stop the loop
+                    _LOGGER.exception("%s: idle cleanup failed", self.host)
+
     async def async_run(self) -> None:
         """Restore failed sessions until the entry is unloaded."""
+        self._idle_task = asyncio.create_task(self._idle_loop())
         try:
             while True:
                 await asyncio.sleep(RECONNECT_INTERVAL)
+                if not self.should_be_awake:
+                    continue
                 try:
                     await self.async_connect()
                 except AuthFailed as err:
@@ -248,13 +329,22 @@ class ICSeeDevice:
                     )
                     self._set_connected(False)
         finally:
+            if self._idle_task:
+                self._idle_task.cancel()
+                try:
+                    await self._idle_task
+                except asyncio.CancelledError:
+                    pass
             self.close()
 
-    def close(self) -> None:
+    def _close_sessions(self) -> None:
         for cam in (self.dvrip, self.dvrip_alarm, self.dvrip_ptz):
             if cam:
                 cam.close()
         self.dvrip = self.dvrip_alarm = self.dvrip_ptz = None
+
+    def close(self) -> None:
+        self._close_sessions()
         self.connected = False
 
     async def _safe(self, coro) -> None:
@@ -278,6 +368,10 @@ class ICSeeDevice:
 
     async def _call_ptz(self, method: str, *args: Any) -> Any:
         """Like _call, but on the dedicated PTZ link so it never waits for a poll."""
+        self._touch()
+        if self.dvrip is None:
+            await self.async_wake()
+            await self.async_connect()
         async with self._ptz_lock:
             if self.dvrip is None:
                 raise CannotConnect("Not connected")

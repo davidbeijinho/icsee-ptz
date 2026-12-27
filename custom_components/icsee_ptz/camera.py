@@ -121,6 +121,33 @@ def _go2rtc_streams(hass: HomeAssistant) -> _Go2rtcStreams:
     return hass.data.setdefault(f"{DOMAIN}_go2rtc_streams", _Go2rtcStreams())
 
 
+async def async_clear_go2rtc_streams(hass: HomeAssistant, serial: str) -> None:
+    """Remove the streams this integration added for one camera from go2rtc."""
+    if not (server := _go2rtc_server(hass)):
+        return
+    url, session = server
+    api = f"{url.rstrip('/')}/api/streams"
+    prefix = f"{DOMAIN}_{serial}_"
+    streams = _go2rtc_streams(hass)
+    timeout = aiohttp.ClientTimeout(total=10)
+    async with streams.lock:
+        names = [
+            name
+            for (stream_url, name) in list(streams.added)
+            if stream_url == url and name.startswith(prefix)
+        ]
+        for name in names:
+            try:
+                async with session.delete(
+                    api, params={"src": name}, timeout=timeout
+                ) as resp:
+                    resp.raise_for_status()
+            except (aiohttp.ClientError, TimeoutError) as err:
+                _LOGGER.debug("go2rtc did not remove stream %s: %s", name, err)
+                continue
+            streams.added.pop((url, name), None)
+
+
 def _uses_dvrip(hass: HomeAssistant, coordinator: ICSeeCoordinator) -> bool:
     rtsp = _rtsp(coordinator)
     if rtsp is None:
@@ -144,6 +171,8 @@ async def async_setup_entry(
 
     @callback
     def _wanted_issues() -> dict[str, bool]:
+        if coordinator.supported is None:
+            return {}  # settings not read yet (e.g. a sleeping camera at startup)
         rtsp = _rtsp(coordinator)
         dvrip = _uses_dvrip(hass, coordinator)
         # A camera busy at boot may miss the RTSP config: only cameras that also
@@ -220,6 +249,8 @@ class ICSeeCamera(ICSeeEntity, Camera):
     @property
     def available(self) -> bool:
         dvrip, rtsp_on = self._kind()
+        if self.device.idle_timeout > 0:
+            return dvrip or rtsp_on
         return self.device.is_connected and (dvrip or rtsp_on)
 
     @property
@@ -288,6 +319,7 @@ class ICSeeCamera(ICSeeEntity, Camera):
         )
 
     async def async_create_stream(self) -> Stream | None:
+        await self.device.async_wake()
         if not _go2rtc_server(self.hass):
             return await super().async_create_stream()
         if not self._create_stream_lock:

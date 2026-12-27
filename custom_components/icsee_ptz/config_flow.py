@@ -41,10 +41,13 @@ from .const import (
     CONF_ADD_PTZ_BUTTONS_ALL_CHANNELS,
     CONF_CHANNEL,
     CONF_CHANNEL_COUNT,
+    CONF_IDLE_TIMEOUT,
     CONF_MOTION_MIN_MS,
     CONF_MOTION_STICK_MS,
     CONF_PRESET,
     CONF_STEP,
+    CONF_WAKE_URL,
+    DEFAULT_IDLE_TIMEOUT,
     DEFAULT_MOTION_MIN_MS,
     DEFAULT_MOTION_STICK_MS,
     DEFAULT_PORT,
@@ -378,6 +381,14 @@ class OptionsFlowHandler(OptionsFlowWithReload):
                             CONF_MOTION_STICK_MS, DEFAULT_MOTION_STICK_MS
                         ),
                     ): cv.positive_int,
+                    vol.Optional(
+                        CONF_WAKE_URL,
+                        default=options.get(CONF_WAKE_URL, ""),
+                    ): str,
+                    vol.Optional(
+                        CONF_IDLE_TIMEOUT,
+                        default=options.get(CONF_IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT),
+                    ): vol.All(vol.Coerce(int), vol.Range(min=0, max=1440)),
                 }
             ),
         )

@@ -17,6 +17,7 @@ from homeassistant.const import (
     CONF_HOST,
     CONF_PASSWORD,
     CONF_PORT,
+    CONF_UNIQUE_ID,
     CONF_USERNAME,
     EVENT_HOMEASSISTANT_STARTED,
     Platform,
@@ -32,7 +33,14 @@ from homeassistant.helpers import (
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DEFAULT_PORT, DISCOVERY_INTERVAL, DOMAIN
+from .const import (
+    CONF_IDLE_TIMEOUT,
+    CONF_WAKE_URL,
+    DEFAULT_IDLE_TIMEOUT,
+    DEFAULT_PORT,
+    DISCOVERY_INTERVAL,
+    DOMAIN,
+)
 from .coordinator import ICSeeConfigEntry, ICSeeCoordinator, ICSeeData
 from .device import AuthFailed, CannotConnect, ICSeeDevice
 from .discovery import async_discover
@@ -139,11 +147,19 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ICSeeConfigEntry) -> bool:
+    async def _on_idle() -> None:
+        from .camera import async_clear_go2rtc_streams
+
+        await async_clear_go2rtc_streams(hass, entry.data[CONF_UNIQUE_ID])
+
     device = ICSeeDevice(
         entry.data[CONF_HOST],
         entry.data.get(CONF_PORT, DEFAULT_PORT),
         entry.data[CONF_USERNAME],
         entry.data[CONF_PASSWORD],
+        wake_url=entry.options.get(CONF_WAKE_URL, ""),
+        idle_timeout=entry.options.get(CONF_IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT) * 60,
+        on_idle=_on_idle,
     )
     try:
         await device.async_connect()
@@ -213,5 +229,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ICSeeConfigEntry) -> boo
 async def async_unload_entry(hass: HomeAssistant, entry: ICSeeConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
+        if entry.options.get(CONF_IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT) > 0:
+            from .camera import async_clear_go2rtc_streams
+
+            await async_clear_go2rtc_streams(hass, entry.data[CONF_UNIQUE_ID])
         entry.runtime_data.device.close()
     return unloaded

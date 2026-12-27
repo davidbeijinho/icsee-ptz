@@ -829,6 +829,7 @@ class FakeGo2rtc:
     def __init__(self) -> None:
         self.streams: dict[str, list[str]] = {}
         self.puts: list[list[tuple[str, str]]] = []
+        self.deletes: list[str] = []
         self.url = "http://localhost:1984/"
         self.session = self
 
@@ -869,6 +870,12 @@ class FakeGo2rtc:
         assert url == f"{self.url}api/streams"
         self.puts.append(params)
         self.streams[params[0][1]] = [src for key, src in params[1:]]
+        return self._Response()
+
+    def delete(self, url, params, timeout):
+        assert url == f"{self.url}api/streams"
+        self.deletes.append(params["src"])
+        self.streams.pop(params["src"], None)
         return self._Response()
 
 
@@ -1041,6 +1048,63 @@ async def test_rtsp_recordings_get_sound_through_go2rtc(
         feed: [rtsp],
         aac: [f"{GO2RTC_RTSP}{feed}", f"ffmpeg:{feed}#audio=aac"],
     }
+
+
+async def test_create_stream_wakes_camera(
+    hass: HomeAssistant, setup_integration, mock_device
+) -> None:
+    from homeassistant.components.camera.webrtc import DATA_WEBRTC_PROVIDERS
+
+    class FullGo2rtc:
+        def async_is_supported(self, stream_source: str) -> bool:
+            return True
+
+    hass.data.setdefault(DATA_WEBRTC_PROVIDERS, set()).add(FullGo2rtc())
+    hass.data["go2rtc"] = FakeGo2rtc()
+    camera = _camera(hass, "camera.garten_main_stream")
+    with patch(
+        "custom_components.icsee_ptz.camera.create_stream", side_effect=_fake_stream
+    ):
+        await camera.async_create_stream()
+    assert mock_device.wake_calls == 1
+
+
+async def test_sleeping_camera_stays_available(
+    hass: HomeAssistant, setup_integration, mock_device
+) -> None:
+    await hass.services.async_call(
+        "switch", "turn_on", {"entity_id": "switch.garten_rtsp_server"}, blocking=True
+    )
+    camera = _camera(hass, "camera.garten_main_stream")
+    assert camera.available
+    mock_device.idle_timeout = 5 * 60
+    mock_device.is_connected = False
+
+    assert camera.available
+    assert camera.use_stream_for_stills
+
+
+async def test_idle_clears_go2rtc_streams(
+    hass: HomeAssistant, setup_integration, mock_device
+) -> None:
+    from homeassistant.components.camera.webrtc import DATA_WEBRTC_PROVIDERS
+
+    from custom_components.icsee_ptz.camera import async_clear_go2rtc_streams
+
+    class FullGo2rtc:
+        def async_is_supported(self, stream_source: str) -> bool:
+            return True
+
+    hass.data.setdefault(DATA_WEBRTC_PROVIDERS, set()).add(FullGo2rtc())
+    hass.data["go2rtc"] = go2rtc = FakeGo2rtc()
+    camera = _camera(hass, "camera.garten_main_stream")
+    await camera.stream_source()
+    feed = f"{FEED}0_s0"
+    assert feed in go2rtc.streams
+
+    await async_clear_go2rtc_streams(hass, SERIAL)
+    assert feed in go2rtc.deletes
+    assert feed not in go2rtc.streams
 
 
 def test_wifi_repeater_conf() -> None:

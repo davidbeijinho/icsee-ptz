@@ -69,13 +69,25 @@ The port is usually 34567. Only change it if your camera uses a different one (e
 <img width="350" alt="image" src="https://github.com/dbuezas/icsee-ptz/assets/777196/1853de8a-85c1-4578-8932-11a0923d4dd8">
 
 The options set the default PTZ step (speed), preset and channel, whether PTZ buttons are made for every channel,
-and the motion alarm filter (see *Motion alarm* in [Entities](#entities)).
+the motion alarm filter (see *Motion alarm* in [Entities](#entities)), and optional wake-on-demand for battery and
+solar cameras (see [Battery cameras](#battery-cameras)).
 
 ## Usage
 
 This integration creates a device per camera with a motion alarm, camera entities, PTZ buttons, settings, and three
 actions: `icsee_ptz.move`, `icsee_ptz.synchronize_clock` and `icsee_ptz.force_frame`. The actions target the
 camera's motion alarm entity.
+
+### Battery cameras
+
+For cameras that sleep to save battery, set **Wake URL** and **Let the camera sleep after** in the integration
+options. The wake URL is called with a `POST` request when a stream or PTZ action needs the camera; the wake service
+should wake it and keep the camera reachable while it is awake. `idle_timeout` is in minutes, and `0` keeps the
+normal always-connected behaviour.
+
+After the idle timeout the integration releases the DVRIP sessions and removes the streams it added to a full
+go2rtc, so the camera can sleep again. Camera entities stay available while asleep so they can trigger the wake
+again.
 
 ### Motion alarm
 

@@ -154,6 +154,8 @@ class ICSeeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_setup(self) -> None:
         """Read the device info and abilities once."""
+        if not self.device.should_be_awake:
+            return
         try:
             self.system_info = await self.device.async_get_system_info() or {}
             for name in ABILITIES:
@@ -189,6 +191,8 @@ class ICSeeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         raise NoAnswer(name)
 
     async def _async_update_data(self) -> dict[str, Any]:
+        if not self.device.should_be_awake:
+            return dict(self.data or {})
         data = dict(self.data or {})
         first = self.supported is None
         rediscover = first or self._force_full  # startup or the Refresh button

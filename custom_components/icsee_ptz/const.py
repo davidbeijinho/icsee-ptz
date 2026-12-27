@@ -15,6 +15,12 @@ CONF_MOTION_MIN_MS = "motion_min_ms"
 CONF_MOTION_STICK_MS = "motion_stick_ms"
 DEFAULT_MOTION_MIN_MS = 150
 DEFAULT_MOTION_STICK_MS = 0
+# Wake-on-demand: a URL that wakes a sleeping camera, and how long the entry
+# may stay idle before its sessions are released so the camera can sleep
+# again. 0 keeps the always-connected behaviour.
+CONF_WAKE_URL = "wake_url"
+CONF_IDLE_TIMEOUT = "idle_timeout"
+DEFAULT_IDLE_TIMEOUT = 0
 
 DEFAULT_PORT = 34567
 DEFAULT_USERNAME = "admin"

@@ -4,6 +4,7 @@ import asyncio
 from contextlib import suppress
 import json
 import struct
+import time
 
 import pytest
 
@@ -74,6 +75,7 @@ async def sessions(monkeypatch, socket_enabled):
     server = await asyncio.start_server(peer.serve, "127.0.0.1", 0)
     camera = ICSeeDevice("127.0.0.1", server.sockets[0].getsockname()[1], "test", "")
     monkeypatch.setattr(device_module, "RECONNECT_INTERVAL", 0.015)
+    monkeypatch.setattr(device_module, "IDLE_CHECK_INTERVAL", 0.01)
     try:
         await camera.async_connect()
         yield camera, peer
@@ -153,6 +155,66 @@ async def test_command_repair_and_watchdog_do_not_duplicate_login(sessions):
     await asyncio.gather(camera.async_reset_commands(), camera.async_connect())
     assert peer.logins == 3
     assert camera.dvrip_alarm is alarm
+
+
+async def test_idle_releases_sessions_and_wake_reconnects(sessions):
+    camera, peer = sessions
+    idle = asyncio.Event()
+
+    async def on_idle() -> None:
+        idle.set()
+
+    camera.idle_timeout = 0.05
+    camera._on_idle = on_idle
+    camera._last_used = time.monotonic() - 1
+    watchdog = asyncio.create_task(camera.async_run())
+    try:
+        await asyncio.wait_for(idle.wait(), 1)
+        assert not camera.is_connected
+        assert camera.dvrip is None
+        assert camera.dvrip_alarm is None
+        logins = peer.logins
+        await camera.async_wake()
+        async with asyncio.timeout(1):
+            while not camera.is_connected:
+                await asyncio.sleep(0.005)
+        assert peer.logins > logins
+        assert idle.is_set()
+    finally:
+        watchdog.cancel()
+        with suppress(asyncio.CancelledError):
+            await watchdog
+
+
+async def test_wake_url_posts_request(socket_enabled):
+    received: list[str] = []
+
+    async def handler(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        request = await reader.readuntil(b"\r\n\r\n")
+        received.append(request.decode())
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handler, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    camera = ICSeeDevice(
+        "127.0.0.1",
+        34567,
+        "test",
+        "",
+        wake_url=f"http://127.0.0.1:{port}/wake?ip=192.0.2.10",
+    )
+    try:
+        await camera.async_wake()
+        assert len(received) == 1
+        assert received[0].startswith("POST /wake?ip=192.0.2.10 HTTP/1.1")
+    finally:
+        camera.close()
+        server.close()
+        await server.wait_closed()
 
 
 async def test_peer_closes_alarm_while_idle(sessions):
