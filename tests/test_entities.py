@@ -70,6 +70,31 @@ async def test_entities_created(hass: HomeAssistant, setup_integration) -> None:
         assert entity_id in states, entity_id
     # Garten has no manual siren ability
     assert not any(e.startswith("siren.") for e in states)
+    # Garten is not a battery camera
+    assert "sensor.garten_battery" not in states
+
+
+async def test_battery_sensor(hass: HomeAssistant, mock_device, config_entry) -> None:
+    mock_device.configs["Dev.ElectCapacity"] = {
+        "electable": 1,
+        "percent": 73,
+        "level": 3,
+        "extendElectable": 3,
+        "extendPercent": -1,
+        "extendLevel": 255,
+        "freecapacity": 0,
+        "DevStorageStatus": 0,
+    }
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    state = hass.states.get("sensor.garten_battery")
+    assert state is not None
+    assert state.state == "73"
+    assert state.attributes["device_class"] == "battery"
+    assert state.attributes["unit_of_measurement"] == "%"
+    assert state.attributes["charging_status"] == "charging"
 
 
 async def test_day_night_select(

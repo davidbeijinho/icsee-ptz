@@ -37,6 +37,29 @@ CLOUD_STATES = {
     "Connected": "connected",
     "DisEnable": "disabled",
 }
+BATTERY_CHARGE_STATES = {
+    0: "not_charging",
+    1: "charging",
+    2: "full",
+    3: "unknown",
+}
+
+
+def _battery_percent(value: Any) -> int | None:
+    if not isinstance(value, dict):
+        return None
+    try:
+        return int(value.get("percent"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _battery_attrs(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    return {
+        "charging_status": BATTERY_CHARGE_STATES.get(value.get("electable"), "unknown")
+    }
 
 
 def _hex(value: Any) -> int:
@@ -176,6 +199,17 @@ SENSORS: tuple[ICSeeSensorEntityDescription, ...] = (
         native_unit_of_measurement=UnitOfInformation.MEGABYTES,
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    ICSeeSensorEntityDescription(
+        key="battery",
+        translation_key="battery",
+        config="Dev.ElectCapacity",
+        path=(),
+        value_fn=_battery_percent,
+        attrs_fn=_battery_attrs,
+        device_class=SensorDeviceClass.BATTERY,
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
     ),
 )
 

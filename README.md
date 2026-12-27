@@ -280,6 +280,7 @@ Entities only appear if the camera supports them.
 | Restarts (abnormal) | sensor | How often the camera restarted because its video stopped. |
 | Restarts (network loss) | sensor | How often the camera restarted because the network was lost. |
 | WiFi signal / SD card size / SD card free | sensor | WiFi strength; SD card sensors only appear when a card is inserted. |
+| Battery | sensor | Battery level (percent) of battery and solar cameras. The `charging_status` attribute is `not_charging`, `charging`, `full` or `unknown`. Only appears on cameras that report battery capacity. |
 | **Firmware add-ons** | | |
 | Wi-Fi repeater / Wi-Fi repeater name / Wi-Fi repeater password | switch/text | On / off, network name and WPA2 password of the [Wi-Fi repeater add-on](fw-addons/shared/wifi-repeater/README.md). The password's state is a mask (`********`), never the password. |
 | Lights only when watched | switch | On / off of the [lights-only-when-watched add-on](fw-addons/shared/lights-only-when-watched/README.md): at night the IR and white lights stay off while no one watches the video. On when the add-on is installed; a factory reset turns it off. |

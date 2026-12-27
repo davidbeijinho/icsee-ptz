@@ -120,6 +120,9 @@
       }
     },
     "sensor": {
+      "battery": {
+        "name": "Battery"
+      },
       "users": {
         "name": "Users"
       },

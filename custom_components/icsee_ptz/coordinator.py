@@ -104,6 +104,7 @@ CONFIGS: dict[str, ConfigSpec] = {
     "Status.NatInfo": ConfigSpec(per_channel=False, live=True),  # cloud connection
     "StorageInfo": ConfigSpec(per_channel=False, code=1020, live=True),  # SD card
     "WorkState": ConfigSpec(per_channel=False, code=1020, live=True),  # alarm state
+    "Dev.ElectCapacity": ConfigSpec(per_channel=False, live=True),  # battery cameras
 }
 
 # Abilities (cmd 1360) read once at setup
